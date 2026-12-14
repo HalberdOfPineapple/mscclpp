@@ -197,6 +197,16 @@ void* gpuCallocPhysical(size_t bytes, size_t gran, size_t align) {
   prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
   prop.requestedHandleTypes = (CUmemAllocationHandleType)(requestedHandleTypes);
   prop.location.id = currentDevice;
+#if !defined(MSCCLPP_USE_ROCM)
+  // Mark the memory as usable for GPUDirect RDMA. Without DMA-BUF (proprietary kernel module),
+  // nvidia_peermem can only pin cuMem memory created with this flag; NCCL sets it the same way.
+  int isGdrWithVmmSupported = 0;
+  if (cuDeviceGetAttribute(&isGdrWithVmmSupported, CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED,
+                           currentDevice) == CUDA_SUCCESS &&
+      isGdrWithVmmSupported) {
+    prop.allocFlags.gpuDirectRDMACapable = 1;
+  }
+#endif
 
   if (gran == 0) {
     gran = getMulticastGranularity(bytes, CU_MULTICAST_GRANULARITY_RECOMMENDED);

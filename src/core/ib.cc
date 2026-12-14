@@ -30,6 +30,20 @@
 #if !defined(MSCCLPP_USE_ROCM)
 
 // Check if nvidia_peermem kernel module is loaded
+#if !defined(MSCCLPP_USE_ROCM)
+// True if the cuMem allocation that holds ptr was created with allocFlags.gpuDirectRDMACapable.
+[[maybe_unused]] static bool isCuMemGdrCapable(void* ptr) {
+  CUmemGenericAllocationHandle handle;
+  if (cuMemRetainAllocationHandle(&handle, ptr) != CUDA_SUCCESS) {
+    return false;
+  }
+  CUmemAllocationProp prop = {};
+  CUresult result = cuMemGetAllocationPropertiesFromHandle(&prop, handle);
+  MSCCLPP_CUTHROW(cuMemRelease(handle));
+  return result == CUDA_SUCCESS && prop.allocFlags.gpuDirectRDMACapable;
+}
+#endif  // !defined(MSCCLPP_USE_ROCM)
+
 [[maybe_unused]] static bool checkNvPeerMemLoaded() {
   std::ifstream file("/proc/modules");
   std::string line;
@@ -137,8 +151,11 @@ IbMr::IbMr(ibv_pd* pd, void* buff, std::size_t size, bool isDataDirect) : mr_(nu
   } else {
 #if !defined(MSCCLPP_USE_ROCM)
     if (isGpuBuff) {
-      if (isCuMemMapAllocated(buff_)) {
-        THROW(NET, Error, ErrorCode::InvalidUsage, "DMABUF is required but is not supported in this platform.");
+      // Without DMA-BUF, cuMem memory can still go through nvidia_peermem if it was created with
+      // gpuDirectRDMACapable (see gpuCallocPhysical).
+      if (isCuMemMapAllocated(buff_) && !isCuMemGdrCapable(buff_)) {
+        THROW(NET, Error, ErrorCode::InvalidUsage,
+              "DMABUF is not supported in this platform and the cuMem allocation is not gpuDirectRDMACapable.");
       }
       // Need nvidia-peermem when DMABUF is not supported
       if (!checkNvPeerMemLoaded()) {
