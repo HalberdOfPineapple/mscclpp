@@ -239,6 +239,18 @@ bool tryGetNvmlIpcDomainHash(uint64_t& ipcDomainHash) {
     return false;
   }
 
+  // A zero cluster UUID means no multi-node NVLink fabric (e.g. H100/H200 HGX servers report state
+  // COMPLETED with UUID 0 and clique 0 on every server): fall back to the host hash.
+  bool isClusterUuidZero = true;
+  for (int i = 0; i < NVML_GPU_FABRIC_UUID_LEN; i++) {
+    if (fabricInfo.clusterUuid[i] != 0) {
+      isClusterUuidZero = false;
+      break;
+    }
+  }
+  if (isClusterUuidZero) {
+    return false;
+  }
   ipcDomainHash = getFabricHash(fabricInfo);
   return true;
 }
