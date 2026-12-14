@@ -576,6 +576,53 @@ MSCCLPP_DEVICE_INLINE void handleMultiLoadReduceStore(const Operation& op, uint3
   }
 }
 
+// Multimem load-reduce from the switch channel into a local buffer (no multicast store). Needed when
+// the reduced data goes somewhere else first, e.g. to a NIC, before it is multicast.
+template <typename T, bool ReuseScratch>
+MSCCLPP_DEVICE_INLINE void handleMultiLoadReduce(const Operation& op, void* input, void* output, void* scratch,
+                                                 uint32_t offset, uint32_t unitSize) {
+  if constexpr (std::is_same_v<T, uint8_t>) {
+    assert(false && "MULTI_LOAD_REDUCE is not supported for uint8_t data type");
+    return;
+  } else {
+    static_assert(sizeof(T) <= 8, "Only support type with size <= 8 bytes");
+    const uint32_t size = min(op.inputBufferSizes[0] - offset, unitSize);
+    if (size <= 0) {
+      return;
+    }
+    const uint32_t srcOffset = op.inputOffsets[0] + getOffset<ReuseScratch>(op.nvlsInputBufferType, offset);
+    const uint32_t dstOffset = op.outputOffsets[0] + getOffset<ReuseScratch>(op.outputBufferRefs[0].type, offset);
+    assert(size % sizeof(T) == 0);
+    char* srcBase = reinterpret_cast<char*>(nvlsChannels_[op.nvlsInputIndex].mcPtr) + srcOffset;
+    char* dstBase = static_cast<char*>(getBuffer(input, output, scratch, op.outputBufferRefs[0].type)) + dstOffset;
+    if constexpr (std::is_same_v<T, int32_t> || std::is_same_v<T, uint32_t>) {
+      const size_t nElem = size / sizeof(T);
+      VectorType<T, 1>* srcElem = reinterpret_cast<VectorType<T, 1>*>(srcBase);
+      VectorType<T, 1>* dstElem = reinterpret_cast<VectorType<T, 1>*>(dstBase);
+      for (size_t idx = threadIdx.x; idx < nElem; idx += blockDim.x) {
+        dstElem[idx] = SwitchChannelDeviceHandle::multimemLoadReduce(srcElem + idx);
+      }
+    } else {
+      using Type16 = mscclpp::VectorType<T, 16 / sizeof(T)>;
+      const size_t nType16 = size / sizeof(Type16);
+      Type16* src16 = reinterpret_cast<Type16*>(srcBase);
+      Type16* dst16 = reinterpret_cast<Type16*>(dstBase);
+      for (size_t idx = threadIdx.x; idx < nType16; idx += blockDim.x) {
+        dst16[idx] = SwitchChannelDeviceHandle::multimemLoadReduce(src16 + idx);
+      }
+      constexpr int RedBytes = (sizeof(T) == 8) ? 8 : 4;
+      using TypeRest = mscclpp::VectorType<T, RedBytes / sizeof(T)>;
+      const size_t processed = nType16 * sizeof(Type16);
+      const size_t nRest = (size - processed) / sizeof(TypeRest);
+      TypeRest* srcR = reinterpret_cast<TypeRest*>(srcBase + processed);
+      TypeRest* dstR = reinterpret_cast<TypeRest*>(dstBase + processed);
+      for (size_t idx = threadIdx.x; idx < nRest; idx += blockDim.x) {
+        dstR[idx] = SwitchChannelDeviceHandle::multimemLoadReduce(srcR + idx);
+      }
+    }
+  }
+}
+
 template <bool ReuseScratch>
 MSCCLPP_DEVICE_INLINE void handleMultiStore(const Operation& op, void* input, void* output, void* scratch,
                                             uint32_t offset, uint32_t unitSize) {
@@ -767,6 +814,8 @@ MSCCLPP_DEVICE_INLINE void executeDeviceFunction(const Operation& op, T* input, 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   else if (opType == OperationType::MULTI_LOAD_REDUCE_STORE) {
     handleMultiLoadReduceStore<T, ReuseScratch>(op, offset, unitSize);
+  } else if (opType == OperationType::MULTI_LOAD_REDUCE) {
+    handleMultiLoadReduce<T, ReuseScratch>(op, input, output, scratch, offset, unitSize);
   } else if (opType == OperationType::MULTI_STORE) {
     handleMultiStore<ReuseScratch>(op, input, output, scratch, offset, unitSize);
   } else if (opType == OperationType::MULTI_STORE_PKT) {

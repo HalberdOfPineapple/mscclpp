@@ -891,12 +891,12 @@ class GroupLoadReduce(BaseOperation):
         return fused_operation
 
     def to_dict(self):
+        # Same layout the executor parses for glres/gstore: switch-channel source, local destination.
         result = {"name": self.name.value}
-        result["buffer_type"] = self.buffer_type.value
-        result["buffer_offset"] = self.buffer_offset
-        result["size"] = self.size
-        result["dst_chunk"] = self.dst_chunk.to_dict()
-        result["channel_ids"] = self.channel_ids
+        result["src_buff"] = [
+            {"switch_channel_id": self.channel_ids[0], "index": self.buffer_offset, "size": self.size}
+        ]
+        result["dst_buff"] = [self.dst_chunk.to_dict()]
         result["channel_type"] = self.channel_type.value
         result["reduce_op"] = self.reduce_operation.value
         return result
